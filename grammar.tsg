@@ -1,0 +1,508 @@
+// Move grammar for tree-sitter (native DSL).
+// Translated from grammar.js.
+
+let PREC = {
+    range: 15,
+    call: 14,
+    field: 13,
+    unary: 12,
+    cast: 11,
+    multiplicative: 10,
+    additive: 9,
+    shift: 8,
+    bitand: 7,
+    bitxor: 6,
+    bitor: 5,
+    comparative: 4,
+    and: 3,
+    or: 2,
+    assign: 0,
+}
+
+let numeric_types: list_t<str_t> = ["u8", "u64", "u128"]
+
+let primitive_types: list_t<str_t> = ["u8", "u64", "u128", "bool", "address"]
+
+macro sep_by1(sep: rule_t, rule: rule_t) rule_t {
+    seq(rule, repeat(seq(sep, rule)))
+}
+
+macro sep_by(sep: rule_t, rule: rule_t) rule_t {
+    optional(sep_by1(sep, rule))
+}
+
+macro binop_l(p: int_t, op: rule_t) rule_t {
+    prec_left(p, seq(
+        field(left, _expression),
+        field(operator, op),
+        field(right, _expression),
+    ))
+}
+
+grammar {
+    language: "move",
+    extras: [comment, regexp(r"\s")],
+    inline: [_path],
+    word: identifier,
+}
+
+rule module {
+    seq("module", hex_address, "::", identifier, module_body)
+}
+
+rule module_body {
+    seq("{", repeat(_declaration_statement), "}")
+}
+
+rule _statement { choice(expression_statement, _declaration_statement) }
+
+rule expression_statement {
+    choice(
+        seq(_expression, ";"),
+        prec(1, _expression_ending_with_block),
+    )
+}
+
+rule _declaration_statement { choice(function_item, use_declaration) }
+
+rule function_item {
+    seq(
+        optional(visibility_modifier),
+        "fun",
+        field(name, identifier),
+        field(type_parameters, optional(type_parameters)),
+        field(parameters, parameters),
+        optional(seq(":", field(return_type, _type))),
+        field(body, block),
+    )
+}
+
+rule visibility_modifier { choice("public") }
+
+rule type_parameters {
+    prec(1, seq(
+        "<",
+        sep_by1(",", choice(_type_identifier)),
+        optional(","),
+        ">",
+    ))
+}
+
+rule parameters {
+    seq(
+        "(",
+        sep_by(",", seq(
+            choice(parameter, "_", _type),
+        )),
+        optional(","),
+        ")",
+    )
+}
+
+rule parameter {
+    seq(identifier, ":", field(type, _type))
+}
+
+rule use_declaration {
+    seq("use", field(argument, _use_clause), ";")
+}
+
+rule _use_clause { choice(_path) }
+
+rule _type {
+    choice(
+        reference_type,
+        unit_type,
+        _type_identifier,
+        alias(
+            choice(for (t: str_t) in primitive_types { t }),
+            primitive_type,
+        ),
+    )
+}
+
+rule bracketed_type {
+    seq("<", choice(_type, qualified_type), ">")
+}
+
+rule qualified_type {
+    seq(field(type, _type), "as", field(alias, _type))
+}
+
+rule unit_type { seq("(", ")") }
+
+rule generic_function {
+    prec(1, seq(
+        field(function, choice(identifier, scoped_identifier, field_expression)),
+        "::",
+        field(type_arguments, type_arguments),
+    ))
+}
+
+rule generic_type {
+    prec(1, seq(
+        field(type, choice(_type_identifier, scoped_type_identifier)),
+        field(type_arguments, type_arguments),
+    ))
+}
+
+rule type_arguments {
+    seq(
+        token(prec(1, "<")),
+        sep_by1(",", choice(_type, _literal, block)),
+        optional(","),
+        ">",
+    )
+}
+
+rule reference_type { seq("&", field(type, _type)) }
+
+rule mutable_specifier { "mut" }
+
+rule _expression_except_range {
+    choice(
+        unary_expression, reference_expression, binary_expression,
+        assignment_expression, type_cast_expression, call_expression,
+        return_expression, _literal,
+        prec_left(0, identifier),
+        alias(
+            choice(for (t: str_t) in primitive_types { t }),
+            identifier,
+        ),
+        generic_function, field_expression, tuple_expression,
+        unit_expression, break_expression, continue_expression,
+        parenthesized_expression, _expression_ending_with_block,
+    )
+}
+
+rule _expression { choice(_expression_except_range) }
+
+rule _expression_ending_with_block {
+    choice(block, if_expression, while_expression, loop_expression, const_block)
+}
+
+rule scoped_type_identifier {
+    seq(
+        field(path, optional(choice(_path, bracketed_type, generic_type))),
+        "::",
+        field(name, _type_identifier),
+    )
+}
+
+rule unary_expression {
+    prec(PREC.unary, seq("!", _expression))
+}
+
+rule reference_expression {
+    prec(PREC.unary, seq(
+        "&",
+        optional(mutable_specifier),
+        field(value, _expression),
+    ))
+}
+
+rule binary_expression {
+    choice(
+        binop_l(PREC.and, "&&"),
+        binop_l(PREC.or, "||"),
+        binop_l(PREC.bitand, "&"),
+        binop_l(PREC.bitor, "|"),
+        binop_l(PREC.bitxor, "^"),
+        binop_l(PREC.comparative, choice("==", "!=", "<", "<=", ">", ">=")),
+        binop_l(PREC.shift, choice("<<", ">>")),
+        binop_l(PREC.additive, choice("+", "-")),
+        binop_l(PREC.multiplicative, choice("*", "/", "%")),
+    )
+}
+
+rule assignment_expression {
+    prec_left(PREC.assign, seq(
+        field(left, _expression),
+        "=",
+        field(right, _expression),
+    ))
+}
+
+rule type_cast_expression {
+    prec_left(PREC.cast, seq(
+        field(value, _expression),
+        "as",
+        field(type, _type),
+    ))
+}
+
+rule return_expression {
+    choice(
+        prec_left(0, seq("return", _expression)),
+        prec(-1, "return"),
+    )
+}
+
+rule call_expression {
+    prec(PREC.call, seq(
+        field(function, _expression_except_range),
+        field(arguments, arguments),
+    ))
+}
+
+rule arguments {
+    seq("(", sep_by(",", _expression), optional(","), ")")
+}
+
+rule parenthesized_expression { seq("(", _expression, ")") }
+
+rule tuple_expression {
+    seq(
+        "(",
+        seq(_expression, ","),
+        repeat(seq(_expression, ",")),
+        optional(_expression),
+        ")",
+    )
+}
+
+rule unit_expression { seq("(", ")") }
+
+rule if_expression {
+    prec_right(0, seq(
+        "if",
+        "(",
+        field(condition, _condition),
+        ")",
+        field(consequence, choice(block, _expression)),
+        optional(field(alternative, else_clause)),
+    ))
+}
+
+rule let_condition {
+    seq(
+        "let",
+        field(pattern, _pattern),
+        "=",
+        field(value, prec_left(PREC.and, _expression)),
+    )
+}
+
+rule _condition { choice(_expression, let_condition) }
+
+rule else_clause {
+    seq("else", choice(block, if_expression))
+}
+
+rule while_expression {
+    seq(
+        "while", "(",
+        field(condition, _condition),
+        ")",
+        field(body, block),
+    )
+}
+
+rule loop_expression {
+    seq("loop", field(body, block))
+}
+
+rule const_block {
+    seq("const", field(body, block))
+}
+
+rule break_expression { prec_left(0, "break") }
+
+rule continue_expression { prec_left(0, "continue") }
+
+rule field_expression {
+    prec(PREC.field, seq(
+        field(value, _expression),
+        ".",
+        field(field, choice(_field_identifier, integer_literal)),
+    ))
+}
+
+rule block {
+    seq("{", repeat(_statement), optional(_expression), "}")
+}
+
+rule _pattern {
+    choice(
+        _literal_pattern,
+        alias(
+            choice(for (t: str_t) in primitive_types { t }),
+            identifier,
+        ),
+        identifier,
+        scoped_identifier,
+        tuple_pattern,
+        struct_pattern,
+        reference_pattern,
+        mut_pattern,
+        or_pattern,
+        const_block,
+        "_",
+    )
+}
+
+rule tuple_pattern {
+    seq("(", sep_by(",", _pattern), optional(","), ")")
+}
+
+rule struct_pattern {
+    seq(
+        field(type, choice(_type_identifier, scoped_type_identifier)),
+        "{",
+        sep_by(",", field_pattern),
+        optional(","),
+        "}",
+    )
+}
+
+rule field_pattern {
+    seq(
+        optional(mutable_specifier),
+        choice(
+            field(name, alias(identifier, shorthand_field_identifier)),
+            seq(
+                field(name, _field_identifier),
+                ":",
+                field(pattern, _pattern),
+            ),
+        ),
+    )
+}
+
+rule mut_pattern { prec(-1, seq(mutable_specifier, _pattern)) }
+
+rule reference_pattern {
+    seq("&", optional(mutable_specifier), _pattern)
+}
+
+rule or_pattern {
+    prec_left(-2, seq(_pattern, "|", _pattern))
+}
+
+rule delim_token_tree {
+    choice(
+        seq("(", repeat(_delim_tokens), ")"),
+        seq("[", repeat(_delim_tokens), "]"),
+        seq("{", repeat(_delim_tokens), "}"),
+    )
+}
+
+rule _delim_tokens {
+    choice(_non_delim_token, alias(delim_token_tree, token_tree))
+}
+
+rule _non_delim_token { choice(_non_special_token, "$") }
+
+rule scoped_identifier {
+    seq(
+        field(path, optional(choice(_path, bracketed_type))),
+        "::",
+        field(name, identifier),
+    )
+}
+
+rule _non_special_token {
+    choice(
+        alias(
+            choice(for (t: str_t) in primitive_types { t }),
+            primitive_type,
+        ),
+        regexp(r"[/_\-=->,;:::!=?.@*&#%^+<>|~]+"),
+        "'",
+        "as", "async", "await", "break", "const", "continue", "default", "enum", "fn", "for", "if", "impl",
+        "let", "loop", "match", "mod", "pub", "return", "static", "struct", "trait", "type",
+        "union", "unsafe", "use", "where", "while",
+    )
+}
+
+rule _literal {
+    choice(boolean_literal, integer_literal, float_literal)
+}
+
+rule _literal_pattern {
+    choice(boolean_literal, integer_literal, float_literal, negative_literal)
+}
+
+rule negative_literal {
+    seq("-", choice(integer_literal, float_literal))
+}
+
+rule integer_literal {
+    token(seq(
+        choice(
+            regexp(r"[0-9][0-9_]*"),
+            regexp(r"0x[0-9a-fA-F_]+"),
+            regexp(r"0b[01_]+"),
+            regexp(r"0o[0-7_]+"),
+        ),
+        optional(choice("u8", "u64", "u128")),
+    ))
+}
+
+rule float_literal {
+    token(seq(
+        choice(
+            regexp(r"[0-9][0-9_]*\.[0-9_]+"),
+            regexp(r"\.[0-9_]+"),
+            regexp(r"[0-9][0-9_]*\."),
+        ),
+        optional(choice("u8", "u64", "u128")),
+    ))
+}
+
+rule boolean_literal { choice("true", "false") }
+
+rule number {
+    token(choice(
+        seq(
+            choice(
+                "0",
+                seq(optional("0"), regexp(r"[1-9]"), optional(seq(optional("_"), regexp(r"\d(_?\d)*")))),
+            ),
+            ".",
+            optional(regexp(r"\d(_?\d)*")),
+            optional(seq(choice("e", "E"), seq(optional(choice("-", "+")), regexp(r"\d(_?\d)*")))),
+        ),
+        seq(
+            ".",
+            regexp(r"\d(_?\d)*"),
+            optional(seq(choice("e", "E"), seq(optional(choice("-", "+")), regexp(r"\d(_?\d)*")))),
+        ),
+        seq(
+            choice(
+                "0",
+                seq(optional("0"), regexp(r"[1-9]"), optional(seq(optional("_"), regexp(r"\d(_?\d)*")))),
+            ),
+            seq(choice("e", "E"), seq(optional(choice("-", "+")), regexp(r"\d(_?\d)*"))),
+        ),
+        seq(regexp(r"\d(_?\d)*")),
+    ))
+}
+
+rule hex_address {
+    seq(choice("0x", "0X"), regexp(r"[\da-fA-F](_?[\da-fA-F])*"))
+}
+
+rule _path {
+    choice(
+        alias(
+            choice(for (t: str_t) in primitive_types { t }),
+            identifier,
+        ),
+        identifier,
+        scoped_identifier,
+    )
+}
+
+rule identifier { regexp(r"[a-zA-Z_][a-zA-Z0-9_]*") }
+
+rule _type_identifier { alias(identifier, type_identifier) }
+
+rule _field_identifier { alias(identifier, field_identifier) }
+
+rule comment {
+    token(choice(
+        seq("//", regexp(r"(\\(.|\r?\n)|[^\\\n])*")),
+        seq("/*", regexp(r"[^*]*\*+([^/*][^*]*\*+)*"), "/"),
+    ))
+}
