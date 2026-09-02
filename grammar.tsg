@@ -43,6 +43,10 @@ grammar {
     language: "move",
     extras: [comment, regexp(r"\s")],
     inline: [_path],
+    conflicts: [
+        [_expression_except_range, scoped_identifier],
+        [_expression_ending_with_block, if_expression],
+    ],
     word: identifier,
 }
 
